@@ -1,0 +1,166 @@
+---
+# Verify sa-node-nvm: per-user nvm presence, pinned nvm/node versions reached
+# through a non-interactive login shell (bash -lc → profile hook → nvm), and
+# the GOLD round-trip: as the managed user, nvm exec's the pinned node which
+# writes a unique payload, reads it back and prints its sha256 — asserted
+# against an independently computed control-side hash.
+#
+# No play-level become and no root checks: the role's whole contract is a
+# per-user install, and the molecule connection user IS the managed user
+# (vagrant on the libvirt boxes, root in the docker containers) — the same
+# user the converge play passed as deploy_user.
+- name: Verify sa-node-nvm installation
+  hosts: all
+  gather_facts: true
+  vars:
+    # verify is a separate play — role defaults are NOT loaded here
+    # (see sa-redis verify-var-precedence lesson), hence the defaults.
+    verify_nvm_version: "{{ nvm_version | default('0.42.0') }}"
+    verify_nodejs_version: "{{ nodejs_version | default('26.15.1') }}"
+    verify_deploy_user: "{{ deploy_user | default(ansible_user_id) }}"
+    gold_js: |
+      const fs = require('fs');
+      const crypto = require('crypto');
+      const payload = process.argv[2];
+      const f = process.argv[3];
+      fs.writeFileSync(f, payload);
+      const roundtrip = fs.readFileSync(f, 'utf8');
+      if (roundtrip !== payload) { console.error('fs round-trip mismatch'); process.exit(2); }
+      process.stdout.write(crypto.createHash('sha256').update(roundtrip).digest('hex'));
+      fs.unlinkSync(f);
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Report managed user and home
+      ansible.builtin.debug:
+        msg: "managed user {{ verify_deploy_user }} (connection user {{ ansible_user_id }}), home {{ ansible_env.HOME }}"
+
+    - name: Verify | Assert nvm checkout present and executable
+      ansible.builtin.stat:
+        path: "~/.nvm/nvm.sh"
+      register: nvm_sh_stat
+
+    - name: Verify | Assert nvm.sh exists
+      ansible.builtin.assert:
+        that:
+          - nvm_sh_stat.stat.exists
+          - nvm_sh_stat.stat.executable | default(false)
+        fail_msg: "~/.nvm/nvm.sh missing or not executable for {{ ansible_user_id }}"
+        success_msg: "~/.nvm/nvm.sh present and executable"
+
+    - name: Verify | nvm --version through non-interactive login shell
+      ansible.builtin.shell: bash -lc 'nvm --version'
+      args:
+        executable: /bin/bash
+      changed_when: false
+      register: nvm_version_out
+
+    - name: Verify | Assert nvm version equals the pinned version
+      ansible.builtin.assert:
+        that:
+          - nvm_version_out.stdout | trim == (verify_nvm_version | string)
+        fail_msg: "nvm {{ nvm_version_out.stdout | trim }} != pinned {{ verify_nvm_version }}"
+        success_msg: "nvm {{ nvm_version_out.stdout | trim }} matches pinned {{ verify_nvm_version }}"
+
+    - name: Verify | node --version through non-interactive login shell
+      ansible.builtin.shell: bash -lc 'node --version'
+      args:
+        executable: /bin/bash
+      changed_when: false
+      register: node_version_out
+
+    - name: Verify | Report observed node version
+      ansible.builtin.debug:
+        msg: "observed node {{ node_version_out.stdout | trim }} on {{ ansible_distribution }} {{ ansible_distribution_version }} ({{ ansible_os_family }}) via nvm default alias"
+
+    - name: Verify | Assert node version equals the pinned version
+      ansible.builtin.assert:
+        that:
+          - node_version_out.stdout | trim == 'v' ~ (verify_nodejs_version | string)
+        fail_msg: "node {{ node_version_out.stdout | trim }} != pinned v{{ verify_nodejs_version }} (check the nvm default alias)"
+        success_msg: "node {{ node_version_out.stdout | trim }} matches pinned v{{ verify_nodejs_version }}"
+
+    # --- GOLD: node actually executes real code (runtime + fs + crypto) ---
+    - name: Verify | Generate unique gold payload
+      ansible.builtin.set_fact:
+        gold_payload: "sa-node-nvm-gold-{{ inventory_hostname }}-{{ ansible_date_time.iso8601 }}-{{ 100000 | random }}"
+
+    - name: Verify | Compute expected sha256 on the control side
+      ansible.builtin.set_fact:
+        gold_expected_hash: "{{ gold_payload | hash('sha256') }}"
+
+    # JS ships as a remote file: single/double quotes inside an inline
+    # `bash -lc 'node -e "..."'` wrapper cannot be nested safely.
+    - name: Verify | Stage gold script on the managed user's box
+      ansible.builtin.copy:
+        content: "{{ gold_js }}"
+        dest: "/tmp/sa-node-nvm-gold-{{ inventory_hostname }}.js"
+        mode: "0644"
+
+    - name: Verify | GOLD run real node code through nvm (bash -lc, fs write/read round-trip + sha256)
+      ansible.builtin.shell: >-
+        bash -lc 'nvm use default >/dev/null && node "/tmp/sa-node-nvm-gold-{{ inventory_hostname }}.js" "{{ gold_payload }}" "/tmp/sa-node-nvm-gold-{{ inventory_hostname }}.txt"'
+      args:
+        executable: /bin/bash
+      changed_when: false
+      register: gold_run
+
+    - name: Verify | Report gold round-trip result
+      ansible.builtin.debug:
+        msg: "GOLD ok: nvm-exec'd node fs round-trip of '{{ gold_payload }}' hashes to {{ gold_run.stdout | trim }} (expected {{ gold_expected_hash }})"
+
+    - name: Verify | Assert gold hash equals the independently computed value
+      ansible.builtin.assert:
+        that:
+          - gold_run.stdout | trim == gold_expected_hash
+        fail_msg: "node sha256 {{ gold_run.stdout | trim }} != control-side expected {{ gold_expected_hash }}"
+        success_msg: "nvm-managed node computed sha256 matches control-side sha256 — real execution proven"
+
+    - name: Verify | Clean up gold artifacts
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/sa-node-nvm-gold-{{ inventory_hostname }}.js"
+        - "/tmp/sa-node-nvm-gold-{{ inventory_hostname }}.txt"
+
+    - name: Verify | Probe zsh integration block
+      ansible.builtin.shell: grep -c 'nvm zsh integration' ~/.zshrc
+      args:
+        executable: /bin/bash
+      changed_when: false
+      failed_when: false
+      register: zshrc_probe
+
+    - name: Verify | Assert zsh integration block present (option_integrate_w_zsh exercised by converge)
+      ansible.builtin.assert:
+        that:
+          - zshrc_probe.stdout | int >= 1
+        fail_msg: "~/.zshrc lacks the nvm zsh integration block"
+        success_msg: "~/.zshrc carries the nvm zsh integration block"
+
+    - name: Verify | Read ~/.nvmrc
+      ansible.builtin.slurp:
+        src: "~/.nvmrc"
+      register: nvmrc_slurp
+
+    - name: Verify | Assert ~/.nvmrc pins the default node version
+      ansible.builtin.assert:
+        that:
+          - nvmrc_slurp.content | b64decode | trim == (verify_nodejs_version | string)
+        fail_msg: "~/.nvmrc does not pin {{ verify_nodejs_version }}"
+        success_msg: "~/.nvmrc pins {{ verify_nodejs_version }}"
+
+    - name: Verify | Assert global links resolve to the nvm-managed node (option_nodejs_link_globally exercised by converge)
+      ansible.builtin.command: /usr/local/bin/node --version
+      changed_when: false
+      register: linked_node_version
+
+    - name: Verify | Assert globally linked node matches the pinned version
+      ansible.builtin.assert:
+        that:
+          - linked_node_version.stdout | trim == 'v' ~ (verify_nodejs_version | string)
+        fail_msg: "/usr/local/bin/node {{ linked_node_version.stdout | trim }} != pinned v{{ verify_nodejs_version }}"
+        success_msg: "/usr/local/bin/node resolves to nvm-managed v{{ verify_nodejs_version }}"

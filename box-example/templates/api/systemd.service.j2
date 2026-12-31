@@ -12,10 +12,10 @@ ExecStart={{npm_path_detected}}/node -- server {{extra_api_params}}
 
 StandardOutput=syslog
 StandardError=syslog
-SyslogIdentifier={{api_upstart_name}}
+SyslogIdentifier={{api_service_name}}
 
 WorkingDirectory={{install_dir_api}}
-PIDFile=/var/run/yourapp/{{api_upstart_name}}.pid
+PIDFile=/var/run/yourapp/{{api_service_name}}.pid
 
 User={{ansible_user_id}}
 Group={{ansible_user_id}}

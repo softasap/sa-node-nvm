@@ -1,80 +1,175 @@
 ---
-  - name: NVM | Check if nvm is present
-    command: test -s ~/.nvm/nvm.sh
-    ignore_errors: yes
-    changed_when: False
-    register: nvm_present
-    tags:
-      - nodejs
+# Per-user nvm + optional node. Every step is idempotent: package/git/
+# lineinfile modules converge, nvm install detects an already-present
+# version, and the default alias is checked before it is set.
+- name: NVM | Install platform dependencies
+  ansible.builtin.package:
+    name: "{{ nvm_platform_deps[ansible_os_family] | default(nvm_platform_deps['default']) }}"
+    state: present
+  become: true
+  tags:
+    - nvm
 
-  - name: NVM | Install dependencies
-    package:
-      name:
-        - curl
-        - git
-    become: true
-    when: nvm_present is failed
-    tags:
-      - nvm
+# Node's official musl prebuilts are built with GCC >= 13, but Alpine <= 3.18
+# ships libstdc++ 12 (the generic/alpine319 box is 3.18-based while claiming
+# 3.19). Expose the v3.19 repo and uplift the ABI-stable libstdc++/libgcc
+# (musl itself is untouched — verified live: node v26.15.1 musl relocates
+# cleanly after this). On Alpine >= 3.19 the extra repo line is inert: apk
+# already resolves a higher candidate from the box's own newer repos.
+- name: NVM | Alpine — expose v3.19 runtime repo for the GCC >= 13 libstdc++ node musl prebuilts need
+  ansible.builtin.lineinfile:
+    path: /etc/apk/repositories
+    line: "http://dl-cdn.alpinelinux.org/alpine/v3.19/main"
+    create: true
+    mode: "0644"
+  become: true
+  when: ansible_os_family == 'Alpine'
+  tags:
+    - nvm
 
-  - name: NVM | Install OS specific dependencies
-    package:
-     name:
-        - build-essential
-        - libssl-dev
-     update_cache: yes
-    become: true
-    when: nvm_present is failed and ansible_os_family == "Debian"
-    tags:
-      - nvm
+- name: NVM | Alpine — uplift libstdc++/libgcc/libatomic to the newest repo candidate
+  community.general.apk:
+    name: [libstdc++, libgcc, libatomic]
+    state: latest
+    # refresh indexes so the freshly added v3.19 repo is actually consulted
+    update_cache: true
+  become: true
+  when: ansible_os_family == 'Alpine'
+  tags:
+    - nvm
 
-  - name: NVM | Install nvm {{ nvm_version }}
-    become: yes
-    become_user: "{{ deploy_user }}"
-    git: repo=https://github.com/creationix/nvm.git dest=~/.nvm version=v{{ nvm_version }}
-    when: nvm_present is failed
-    tags:
-      - nvm
+- name: NVM | Check if nvm is present for {{ deploy_user }}
+  ansible.builtin.command: test -s ~/.nvm/nvm.sh
+  become: true
+  become_user: "{{ deploy_user }}"
+  changed_when: false
+  failed_when: false
+  register: nvm_present
+  tags:
+    - nodejs
 
-  - name: NVM | Source nvm into ~/.profile
-    become: yes
-    become_user: "{{ deploy_user }}"
-    lineinfile: dest=~/.profile line="source ~/.nvm/nvm.sh"  create=yes
-    when: nvm_present is failed
-    tags:
-      - nvm
+- name: NVM | Resolve home directory of {{ deploy_user }}
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ deploy_user }}"
 
-  - name: NVM | Install {{ nodejs_version }} with nvm
-    shell: source ~/.profile && nvm install {{ nodejs_version }}
-    args:
-      executable: /bin/bash
-    become: yes
-    become_user: "{{ deploy_user }}"
-    register: node_install_result
-    when: option_nodejs_install_with_nvm
-    changed_when: "'is already installed.' not in node_install_result.stdout"
-    tags:
-      - nvm
+- name: NVM | Set install paths
+  ansible.builtin.set_fact:
+    nvm_user_home: "{{ ansible_facts['getent_passwd'][deploy_user][4] }}"
+    nvm_dir: "{{ ansible_facts['getent_passwd'][deploy_user][4] }}/.nvm"
 
-  - name: NVM | Upgrade default node version to {{ nodejs_version }}, if needed (1/2)
-    shell: source ~/.profile && nvm ls | grep -e 'default -> {{ nodejs_version }}'
-    args:
-      executable: /bin/bash
-    become: yes
-    become_user: "{{ deploy_user }}"
-    register: default_nodejs_version_ok
-    changed_when: False
-    ignore_errors: True
-    when: option_nodejs_install_with_nvm
-    tags:
-      - nvm
+- name: NVM | Install pinned nvm release v{{ nvm_version }}
+  ansible.builtin.git:
+    repo: https://github.com/nvm-sh/nvm.git
+    dest: "{{ nvm_dir }}"
+    version: "v{{ nvm_version }}"
+  become: true
+  become_user: "{{ deploy_user }}"
+  tags:
+    - nvm
 
-  - name: NVM | Upgrade default node version to {{ nodejs_version }}, if needed (2/2)
-    shell: source ~/.profile && nvm alias default {{ nodejs_version }}
-    args:
-      executable: /bin/bash
-    become: yes
-    become_user: "{{ deploy_user }}"
-    when: option_nodejs_install_with_nvm and default_nodejs_version_ok is failed
-    tags:
-      - nvm
+- name: NVM | Source nvm into bash startup files
+  ansible.builtin.lineinfile:
+    path: "{{ item }}"
+    line: "source {{ nvm_dir }}/nvm.sh"
+    create: true
+    mode: "0644"
+  become: true
+  become_user: "{{ deploy_user }}"
+  loop:
+    - "{{ nvm_user_home }}/.profile"
+    - "{{ nvm_user_home }}/.bashrc"
+  when: option_integrate_w_bash | bool
+  tags:
+    - nvm
+
+- name: NVM | Integrate nvm with zsh (auto nvm use per directory)
+  ansible.builtin.blockinfile:
+    path: "{{ nvm_user_home }}/.zshrc"
+    block: "{{ lookup('ansible.builtin.template', 'zshrc_hook.j2') }}"
+    create: true
+    mode: "0644"
+    marker: "# {mark} nvm zsh integration (ansible-managed)"
+  become: true
+  become_user: "{{ deploy_user }}"
+  when: option_integrate_w_zsh | bool
+  tags:
+    - nvm
+
+- name: NVM | Install node release via nvm {{ nodejs_version }}
+  ansible.builtin.shell:
+    cmd: "source {{ nvm_dir }}/nvm.sh && nvm install {{ nodejs_version }}"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ deploy_user }}"
+  register: node_install_result
+  # nvm 0.42 prints "is already installed." to stderr (nvm_err)
+  changed_when: "'is already installed.' not in (node_install_result.stdout ~ node_install_result.stderr)"
+  when: option_nodejs_install_with_nvm | bool
+  tags:
+    - nvm
+
+- name: NVM | Check default node alias points to {{ nodejs_version }}
+  ansible.builtin.shell:
+    cmd: "set -o pipefail; source {{ nvm_dir }}/nvm.sh && nvm ls | grep -e 'default -> {{ nodejs_version }}'"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ deploy_user }}"
+  changed_when: false
+  failed_when: false
+  register: default_nodejs_version_ok
+  when: option_nodejs_install_with_nvm | bool
+  tags:
+    - nvm
+
+- name: NVM | Set default node alias to {{ nodejs_version }}
+  ansible.builtin.shell:
+    cmd: "source {{ nvm_dir }}/nvm.sh && nvm alias default {{ nodejs_version }}"
+    executable: /bin/bash
+  become: true
+  become_user: "{{ deploy_user }}"
+  changed_when: true
+  when: option_nodejs_install_with_nvm | bool and default_nodejs_version_ok is failed
+  tags:
+    - nvm
+
+# .nvmrc MUST be written after node is installed and the default alias set:
+# sourcing nvm.sh auto-follows .nvmrc when no default alias exists, and an
+# .nvmrc naming an uninstalled version makes every source fail with rc 3.
+- name: NVM | Pin default node version in ~/.nvmrc
+  ansible.builtin.template:
+    src: nvmrc.j2
+    dest: "{{ nvm_user_home }}/.nvmrc"
+    mode: "0644"
+  become: true
+  become_user: "{{ deploy_user }}"
+  when: option_nodejs_install_with_nvm | bool
+  tags:
+    - nodejs
+
+- name: NVM | Resolve default node bin directory (for global links)
+  ansible.builtin.shell:
+    cmd: "source {{ nvm_dir }}/nvm.sh && dirname \"$(nvm which default)\""
+    executable: /bin/bash
+  become: true
+  become_user: "{{ deploy_user }}"
+  changed_when: false
+  register: nvm_node_bin_raw
+  when: option_nodejs_install_with_nvm | bool and option_nodejs_link_globally | bool
+  tags:
+    - nodejs
+
+- name: NVM | Link node binaries globally
+  ansible.builtin.file:
+    src: "{{ nvm_node_bin_raw.stdout | trim }}/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: true
+  become: true
+  loop:
+    - node
+    - npm
+    - npx
+  when: option_nodejs_install_with_nvm | bool and option_nodejs_link_globally | bool
+  tags:
+    - nodejs

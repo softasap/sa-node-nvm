@@ -1,0 +1,3 @@
+# molecule default vars for sa-node-nvm — intentionally light: the role's
+# own defaults (nvm_version 0.42.0, nodejs_version 26.15.1) are the pins
+# under test; the converge play flips the option_* flags via include_role vars.

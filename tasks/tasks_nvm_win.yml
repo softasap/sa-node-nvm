@@ -1,23 +1,20 @@
 ---
+# Windows path: kept and upgraded from the legacy win_dsc recipe (FQCN
+# modules). Note: it relies on the box being pre-provisioned with the
+# cChoco DSC resources (sa-box-bootstrap-win does this) — untestable in the
+# molecule matrix (no Windows platform), documented in the migration report.
+- name: NVM | Install nvm-windows package via chocolatey DSC
+  ansible.windows.win_dsc:
+    resource_name: cChocoPackageInstaller
+    Name: "nvm.portable"
+    DependsOn: "[cChocoInstaller]installChoco"
+  tags:
+    - nvm
 
-  - name: NVM | Install package
-    win_dsc:
-      resource_name: cChocoPackageInstaller
-      Name: "nvm.portable"
-      DependsOn: "[cChocoInstaller]installChoco"
-    tags:
-      -nvm
-
-  - name: NVM | Install node version
-    win_shell: "nvm install {{ nodejs_version }}"
-    register: nvm_install_result
-    changed_when: "nvm_install_result.stdout|search('Installation complete. If you want to use this version, type')"
-    failed_when: "nvm_install_result.stdout|search(' is not available.')"
-    tags:
-      -nvm
-
-  #  not supported in 1.1.5 yet
-  # - name: NVM | alias default
-  #   win_shell: "nvm alias default {{ nodejs_version }}"
-  #   tags:
-  #     -nvm
+- name: NVM | Install node version with nvm-windows
+  ansible.windows.win_shell: "nvm install {{ nodejs_version }}"
+  register: nvm_install_result
+  changed_when: nvm_install_result.stdout | regex_search('Installation complete\. If you want to use this version')
+  failed_when: nvm_install_result.stdout | regex_search(' is not available\.')
+  tags:
+    - nvm

@@ -1,14 +1,32 @@
 ---
-# defaults file for sa-node-nvm
-  root_dir: "{{ role_path }}"
-  role_dir: "{{ role_path }}"
-  deploy_user: "{{ansible_user_id}}"
+# sa-node-nvm — per-user nvm + optional node install.
+root_dir: "{{ role_path }}"
+role_dir: "{{ role_path }}"
 
-  nvm_version: 0.31.1
-  nvm_home: "/home/{{deploy_user}}"
+# User who owns ~/.nvm. Per-user semantics: everything is installed into the
+# deploy user's home (resolved via passwd at runtime, so root works too).
+deploy_user: "{{ ansible_user_id }}"
 
-  option_nodejs_install_with_nvm: false
-  option_nodejs_link_globally: false
-  option_integrate_w_bash: false
-  option_integrate_w_zsh: false
-  nodejs_version: "6.9.2" # 0.10 0.12 4.x 5.x
+# Version policy §2i (bumped 2026-12-29, old → new documented in README):
+# nvm 0.31.1 → 0.42.0 (latest release, 2026-12-12); nvm 0.42 maps Alpine to
+# the official node linux-x64-musl prebuilt tarballs, so no source builds.
+# node 6.9.2 → 26.15.1 (current LTS "Lithium", verified live on nodejs.org).
+nvm_version: "0.42.0"
+nodejs_version: "26.15.1"
+
+option_nodejs_install_with_nvm: false
+option_nodejs_link_globally: false
+# Migration note: the legacy role wrote the nvm hook into ~/.profile
+# unconditionally even though this flag defaulted to false — the flag is now
+# real and defaults to true to preserve the legacy observable behavior.
+option_integrate_w_bash: true
+option_integrate_w_zsh: false
+
+# Build/runtime deps per platform family (curl+git everywhere; compilers only
+# where a source build fallback would ever be needed). On Alpine the node
+# musl prebuilt additionally needs the libstdc++ uplift task below.
+nvm_platform_deps:
+  default: [curl, git]
+  Debian: [curl, git, build-essential, libssl-dev]
+  RedHat: [curl, git, gcc-c++, make, openssl-devel, libatomic]
+  Alpine: [bash, curl, git, ca-certificates, xz, libatomic, libstdc++, libgcc]
