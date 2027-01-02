@@ -1,6 +1,7 @@
 ---
-- hosts: www
-  gather_facts: False
+- name: Provision nvm on a Windows box
+  hosts: www
+  gather_facts: false
 
   vars:
     - root_dir: ..
@@ -10,20 +11,16 @@
     - ansible_winrm_server_cert_validation: ignore
     - ansible_winrm_transport: ssl
 
-
   pre_tasks:
     - debug: msg="Pre tasks section"
 
     - name: gather facts
-      setup:
+      ansible.builtin.setup:
 
   roles:
-     - {
-         role: "sa-node-nvm"
-       }
-
+    - {
+        role: "sa-node-nvm"
+      }
 
   tasks:
-
     - debug: msg="Tasks section"
-

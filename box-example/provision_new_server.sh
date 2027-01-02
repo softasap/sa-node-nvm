@@ -1,23 +1,33 @@
+#!/bin/bash
+
+# Bootstraps a brand-new server (root login) with python3 + the deploy user,
+# then you can run provision_box.sh against it. Connection parameters come
+# from the environment:
+#   REMOTE_HOST   (required) address of the target box
+#   BOX_USER      (optional, default root)
+#   BOX_DEPLOY_PASS    (optional) ssh password, if not using keys
+#   BOX_NAME      (optional, default newserverinstance)
+
 # Static parameters
-WORKSPACE=./
+WORKSPACE=$(
+  cd "$(dirname "$0")"
+  pwd
+)
+
 BOX_PLAYBOOK=$WORKSPACE/bootstrap_server.yml
-BOX_NAME=newserverinstance
-BOX_ADDRESS=188.166.57.245
-BOX_USER=root
-BOX_PWD=
+BOX_NAME=${BOX_NAME:-newserverinstance}
+BOX_ADDRESS=${REMOTE_HOST:?REMOTE_HOST is required}
+BOX_USER=${BOX_DEPLOY_USER:-root}
 
-prudentia ssh <<EOF
-unregister $BOX_NAME
+# Write safe shell scripts
+set -euf -o pipefail
+# Keep environment clean
+export LC_ALL="C"
 
-register
-$BOX_PLAYBOOK
-$BOX_NAME
-$BOX_ADDRESS
-$BOX_USER
-$BOX_PWD
+EXTRA_OPTS=()
+if [ -n "${BOX_DEPLOY_PASS:-}" ]; then
+  EXTRA_OPTS+=(--extra-vars "ansible_password=${BOX_DEPLOY_PASS}")
+fi
 
-verbose 4
-set box_address $BOX_ADDRESS
-
-provision $BOX_NAME
-EOF
+ansible-playbook -i "${BOX_ADDRESS}," -u "${BOX_USER}" \
+  "${EXTRA_OPTS[@]}" "$BOX_PLAYBOOK"

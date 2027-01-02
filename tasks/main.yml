@@ -1,8 +1,14 @@
 ---
-# tasks file for sa-node-nvm
+- name: NVM | Linux/Unix per-user install
+  ansible.builtin.include_tasks: tasks_nvm.yml
+  when: ansible_os_family != "Windows"
+  tags:
+    - nvm
+    - nodejs
 
-  - include: tasks_nvm.yml
-    when: ansible_os_family != "Windows"
-
-  - include: tasks_nvm_win.yml
-    when: ansible_os_family == "Windows"
+- name: NVM | Windows per-user install
+  ansible.builtin.include_tasks: tasks_nvm_win.yml
+  when: ansible_os_family == "Windows"
+  tags:
+    - nvm
+    - nodejs
