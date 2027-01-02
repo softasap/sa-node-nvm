@@ -1,7 +1,7 @@
 sa-node-nvm
 ===========
 
-[![CI](https://github.com/softasap/sa-node-nvm/actions/workflows/ci.yml/badge.svg)](https://github.com/softasap/sa-node-nvm/actions/workflows/ci.yml)
+[![Build Status](https://github.com/softasap/sa-node-nvm/workflows/CI/badge.svg?event=push)](https://github.com/softasap/sa-node-nvm/actions?query=workflow%3ACI)
 
 Installs nvm node version manager, and, optionally nodejs with it. Suitable for development. For binary installation see sa-node role.
 
